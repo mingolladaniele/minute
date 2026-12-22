@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.15 (2026-12-23)
+
+- Hovering minimize, maximize or close fills the whole height of the top bar, and the red close button reaches the top and right edges. Before, the highlight was a short, wide strip in the middle of the bar, and in Settings it shrank to a thin line
+- Fixed: while starting, minute could miss the window's maximize state and wrote an error traceback to the log
+
 ## 0.3.14 (2026-12-23)
 
 - New speech model: Cohere Transcribe 2.0 Nano. It is smaller (530 MB instead of 750), uses less memory and processor, and in our test calls it wrote punctuation, figures and dates better. Live text appears phrase by phrase, and the phrase being spoken can still change until the speaker pauses
