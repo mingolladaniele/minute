@@ -6,6 +6,7 @@
 - It knows 14 languages instead of 32: Arabic, Chinese, Dutch, English, French, German, Greek, Italian, Japanese, Korean, Polish, Portuguese, Spanish, Vietnamese. A language it doesn't know, chosen in Settings, goes back to automatic detection
 - minute keeps its own copy of the model. Before, it could use the one downloaded by Handy, and lost live text when that was deleted there. If Handy has the model, minute copies it instead of downloading it
 - The model downloads on its own. An interrupted download continues where it stopped, and the file is checked before use
+- Opening minute when a call is already on shows the note being recorded, with its text, your notes and Stop. Before, the home page showed neither the recording nor New note
 
 ## 0.3.13 (2026-11-26)
 

@@ -433,7 +433,7 @@ const ui = {
   calls: [],
   view: "home",       // "home" | "note"
   call: null,         // saved call {id, title, started, duration, blocks, notes}
-  live: null,         // {id, blocks, tentative, elapsed, title, notes}
+  live: null,         // {id, blocks, tentative, elapsed, started, title, notes}
   panelOpen: false,
   panelMode: "transcript",  // what the panel above the dock shows: "transcript" | "ask"
   fromAnswer: false,  // the transcript was opened by a time in an answer: it offers the way back
@@ -444,6 +444,7 @@ const ui = {
   noteView: "mine",      // "mine" | "enhanced"
   model: { ready: true, downloading: false, done: 0, total: 0, error: "" },
   engine: { state: "unloaded", error: null },
+  synced: false,  // the "sync" event has come: before it, events are about things it already includes
 };
 const viewingLive = () => ui.view === "note" && ui.live && !ui.call;
 
@@ -792,7 +793,7 @@ function renderChips() {
     $("people")?.addEventListener("click", (e) => { if (!$("people-input")) editPeople(); });
   } else if (ui.live) {
     const off = ui.live.off, ending = ui.live.ending;
-    $("chips").innerHTML = `<span class="chip">${ICON_CAL}Today ${hhmm(new Date().toISOString())}</span>
+    $("chips").innerHTML = `<span class="chip">${ICON_CAL}${day(ui.live.started)} ${hhmm(ui.live.started)}</span>
       ${ending != null
         ? `<span class="chip ending" title="The call app let go of the microphone"><i></i>Call ended · stopping in ${ending}s</span>
            <button class="chip keep" id="keep-recording">Keep recording</button>`
@@ -1330,11 +1331,13 @@ document.addEventListener("click", (e) => {
 /* --- events from Python --- */
 window.minute = {
   async onEvent(ev) {
+    if (ev.type === "sync") return start(ev);
+    if (!ui.synced) return;
     if (ev.type === "state") {
       const prev = ui.state;
       ui.state = ev.state;
       if (ev.state === "loading" && prev === "idle") {
-        ui.live = { id: null, blocks: [], tentative: {}, elapsed: 0, title: "", notes: "", auto: !!ev.auto, ending: null };
+        ui.live = { id: null, blocks: [], tentative: {}, elapsed: 0, started: new Date().toISOString(), title: "", notes: "", auto: !!ev.auto, ending: null };
         openLive();
         editor.focus();
       }
@@ -1427,15 +1430,18 @@ function refreshTitles() {
   else if (ui.view === "note" && ui.call) renderNote();
 }
 
-window.addEventListener("pywebviewready", async () => {
-  ui.calls = await listCalls();
-  const s = await api().status();
-  ui.state = s.state;
-  Object.assign(ui.model, { ready: s.model_ready, downloading: s.downloading, error: s.download_error || "" });
-  ui.engine = { state: s.engine, error: s.engine_error };
+async function start({ live, model, engine }) {
+  ui.synced = true;
+  ui.state = live ? live.state : "idle";
+  ui.live = live && { title: "", notes: "", ...live };
+  Object.assign(ui.model, model);
+  ui.engine = engine;
   renderEngine();
-  showHome();
-});
+  if (ui.live) openLive();  // a recording is on: its note, as when it starts with the window open
+  ui.calls = await listCalls();
+  if (ui.view === "home") showHome();  // else a note opened meanwhile: stay there
+}
+window.addEventListener("pywebviewready", () => api().sync());
 </script>
 </body>
 </html>

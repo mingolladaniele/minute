@@ -4,6 +4,7 @@ import os
 import threading
 import time
 import webbrowser
+from datetime import datetime
 
 import minute
 from minute import ai, config, settings, storage
@@ -90,16 +91,9 @@ class Api:
         self._app.worker.kick()
 
     # recording
-    def status(self):
-        rec = self._app.recorder
-        if rec is None:  # still starting up, so certainly not recording: the page needn't wait for it
-            return {"state": "idle", "call_id": None, "auto": False, "engine": "unloaded", "engine_error": None,
-                    "model_ready": config.find_model() is not None or bool(self._app.args.model),
-                    "downloading": self._app.downloading, "download_error": self._app.download_error}
-        return {"state": rec.state, "call_id": rec.call_id, "auto": rec.auto,
-                "engine": rec.engine_state, "engine_error": rec.engine_error,
-                "model_ready": config.find_model() is not None or bool(self._app.args.model),
-                "downloading": self._app.downloading, "download_error": self._app.download_error}
+    def sync(self):
+        """The page is ready: send it where things stand. As an event, so it takes its place among the others."""
+        self._app.sync_page()
 
     def start(self):
         self._app.booted.wait()
@@ -112,7 +106,7 @@ class Api:
     def keep_recording(self):
         """Cancel the auto-stop countdown: from now on this note only stops when the user stops it."""
         self._app.booted.wait()
-        self._app.recorder.auto = False
+        self._app.keep_recording()
         self._app.on_call_ending(None)
 
     def download_model(self):
@@ -203,6 +197,8 @@ class App:
         self.worker = None
         self.watcher = None
         self._auto_stopping = False
+        self._live = None  # the note being recorded, as the page shows it: see _follow
+        self._emit_lock = threading.Lock()
 
     # --- recording -------------------------------------------------------
     def start(self):
@@ -230,8 +226,61 @@ class App:
     def toggle(self):
         self.stop("tray") if self.recorder.busy else self.start()
 
+    def keep_recording(self):
+        with self._emit_lock:
+            self.recorder.auto = False
+            if self._live:
+                self._live["auto"] = False
+
     def _emit(self, ev):
+        with self._emit_lock:
+            self._follow(ev)
+            self._send(ev)
+
+    def _send(self, ev):
         self._js(self.main, f"window.minute && minute.onEvent({json.dumps(ev, ensure_ascii=False)})")
+
+    def _follow(self, ev):
+        """Keep the live note up to date for a page that opens, or reloads, during the recording."""
+        live = self._live
+        if ev["type"] == "state":
+            if ev["state"] == "idle":
+                self._live = None
+                return
+            if live is None:
+                live = self._live = {"blocks": [], "tentative": {}, "elapsed": 0, "off": None, "ending": None,
+                                     "started": datetime.now().isoformat(timespec="seconds")}
+            live.update(id=ev["call_id"], state=ev["state"], auto=ev["auto"])
+        elif live is None:
+            return
+        elif ev["type"] == "text":
+            blocks = live["blocks"]
+            if blocks and blocks[-1]["label"] == ev["label"]:
+                blocks[-1]["text"] += ev["delta"]
+            elif ev["delta"].strip():
+                blocks.append({"label": ev["label"], "t": ev["t"], "text": ev["delta"]})
+            live["tentative"][ev["label"]] = ev["tentative"]
+        elif ev["type"] == "levels":
+            live["elapsed"] = ev["elapsed"]
+        elif ev["type"] == "transcription_off":
+            live["off"] = ev["reason"]
+        elif ev["type"] == "call_ending":
+            live["ending"] = ev["seconds"]
+
+    def sync_page(self):
+        """Everything the page needs to start, in a "sync" event: it ignores the events before it, and none
+        after it is missing, since both come from under the same lock."""
+        with self._emit_lock:
+            rec, live = self.recorder, self._live
+            if live and live["id"]:  # what the user already typed is on disk
+                meta = storage.read_meta(live["id"])
+                live = {**live, "notes": storage.notes_of(live["id"]), "started": meta.get("started", live["started"]),
+                        "title": meta.get("title", "") if meta.get("title_source") == "user" else ""}
+            self._send({"type": "sync", "live": live,
+                        "engine": {"state": rec.engine_state if rec else "unloaded",
+                                   "error": rec.engine_error if rec else None},
+                        "model": {"ready": config.find_model() is not None or bool(self.args.model),
+                                  "downloading": self.downloading, "error": self.download_error or ""}})
 
     def _on_event(self, ev):
         self._emit(ev)
@@ -278,15 +327,15 @@ class App:
 
             try:
                 model.fetch(progress)
+                self.downloading = False
                 if missing:
                     self._emit({"type": "download_done"})
                     self.worker.kick()  # transcribe what was recorded as audio only
             except Exception as e:
                 self.download_error = str(e)
                 self._download_after = time.monotonic() + MODEL_RETRY
-                self._emit({"type": "download_error", "message": str(e)})
-            finally:
                 self.downloading = False
+                self._emit({"type": "download_error", "message": str(e)})
 
         threading.Thread(target=work, daemon=True).start()
 
