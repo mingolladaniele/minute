@@ -214,6 +214,7 @@ class Window:
         self._w = None
         self._widget = None
         self._controller = None
+        self._on_dispatch = None
         self._queue = deque()
         self._callbacks = []  # ctypes callbacks must outlive their use
 
@@ -271,6 +272,9 @@ class Window:
         """Load the page and run the window's message loop until destroy(). `api`: its public methods are
         window.pywebview.api.* in the page, each call on its own thread as with pywebview."""
         lib = self._lib = _load_webview()
+        on_dispatch = DISPATCH_FN(lambda _w, _arg: self._pump())
+        self._on_dispatch = on_dispatch  # ready before webview_create: it resizes the window, sending WM_SIZE
+        self._callbacks.append(on_dispatch)
         self._w = lib.webview_create(0, ctypes.byref(wt.HWND(self.hwnd)))
         if not self._w:
             raise RuntimeError("WebView2 could not start: is the Microsoft Edge WebView2 Runtime installed?")
@@ -295,9 +299,7 @@ class Window:
                                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED)
         names = [n for n in dir(api) if not n.startswith("_") and callable(getattr(api, n))]
         on_call = BIND_FN(lambda seq, req, _arg: self._call(api, seq, req))
-        on_dispatch = DISPATCH_FN(lambda _w, _arg: self._pump())
-        self._on_dispatch = on_dispatch
-        self._callbacks += [on_call, on_dispatch]
+        self._callbacks.append(on_call)
         lib.webview_bind(self._w, b"__minute_api", on_call, None)
         lib.webview_init(self._w, (INIT_JS % (json.dumps(names), json.dumps(self.frameless))).encode())
         lib.webview_navigate(self._w, url.encode())
@@ -320,7 +322,7 @@ class Window:
 
     def _dispatch(self, fn):
         """Run fn on the window's thread, where the web view must be driven."""
-        if not self._w:
+        if not self._w or not self._on_dispatch:
             return
         self._queue.append(fn)
         self._lib.webview_dispatch(self._w, self._on_dispatch, None)

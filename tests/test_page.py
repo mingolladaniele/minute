@@ -23,6 +23,22 @@ LOOK = """JSON.stringify({view: ui.view, id: ui.live && ui.live.id, auto: ui.liv
   panel: document.getElementById("panel-body").innerText, copy: !document.getElementById("copy-tr").classList.contains("hidden"),
   beside: document.getElementById("panel").getBoundingClientRect().left >= document.getElementById("scroll").getBoundingClientRect().right,
   calls: ui.calls.length})"""
+WINCTL = """JSON.stringify((() => {
+  const box = (el) => { const r = el.getBoundingClientRect(); return {y: r.y, h: r.height, right: r.right}; };
+  const bar = box(document.querySelector(".topbar"));
+  const at = (el, fx, fy) => { const r = el.getBoundingClientRect();
+    const hit = document.elementFromPoint(r.x + r.width * fx, r.y + r.height * fy);
+    return hit && hit.closest("[data-win]") ? hit.closest("[data-win]").dataset.win : null; };
+  const out = {bar: bar.h, vw: document.documentElement.getBoundingClientRect().right, maximized: document.documentElement.classList.contains("maximized"), buttons: {}};
+  for (const name of ["min", "max", "close"]) {
+    const el = document.querySelector(`[data-win=${name}]`), b = box(el);
+    out.buttons[name] = {top: b.y - bar.y, h: b.h, right: b.right,
+      hits: [at(el, 0.1, 0.05), at(el, 0.95, 0.05), at(el, 0.95, 0.95)]};
+  }
+  out.restoreShown = getComputedStyle(document.querySelector(".winctl .restore")).display !== "none";
+  out.maximizeShown = getComputedStyle(document.querySelector(".winctl .maximize")).display !== "none";
+  return out;
+})())"""
 
 
 class Page:
@@ -78,6 +94,18 @@ class Page:
                 return seen
             threading.Event().wait(0.05)
         raise AssertionError(f"never happened; the page shows {seen}")
+
+    def ask(self, expression):
+        """The value of a JSON.stringify(...) expression in the page, once it has run."""
+        self.looks += 1
+        self.js(f"api().report(JSON.stringify([{self.looks}, JSON.parse({expression})]))")
+        try:
+            while True:
+                look, seen = self.answers.get(timeout=1)
+                if look == self.looks:
+                    return seen
+        except queue.Empty:
+            raise AssertionError(f"the page did not answer {expression[:40]}") from None
 
     def run(self, steps):
         """Open the window and run steps() on another thread, as the app's own threads do."""
@@ -229,5 +257,36 @@ def test_opened_during_a_recording_in_a_wide_window(page, monkeypatch):
         page.state("idle")
         page.js("showHome()")
         page.until(lambda seen: seen["newNote"] and not seen["stop"])
+
+    page.run(steps)
+
+
+def test_window_controls_fill_the_titlebar(page):
+    def check(seen, maximized=False):
+        assert seen["bar"] == 48 and seen["maximized"] is maximized
+        assert seen["restoreShown"] is maximized and seen["maximizeShown"] is not maximized
+        for name in ("min", "max", "close"):
+            b = seen["buttons"][name]
+            assert b["top"] == 0 and b["h"] == 48, (name, b)  # fills the title bar, from its top edge
+            assert b["hits"] == [name] * 3, (name, b)  # hit testable up to the top and right edges
+        assert seen["buttons"]["close"]["right"] == seen["vw"]  # flush with the window's right edge
+
+    def steps():
+        page.until(lambda seen: seen["newNote"])
+        check(page.ask(WINCTL))
+        page.js("showSettings()")  # the window controls are the only children left in .right
+        check(page.ask(WINCTL))
+        page.js("showHome()")
+        page.record()
+        page.until(is_live)
+        check(page.ask(WINCTL))
+        for wparam, maximized in ((2, True), (0, False)):  # what WM_SIZE sends to the page
+            page.app.main._proc(page.app.main.hwnd, window.WM_SIZE, wparam, 0)
+            for _ in range(60):
+                seen = page.ask(WINCTL)
+                if seen["maximized"] is maximized:
+                    break
+                threading.Event().wait(0.05)
+            check(seen, maximized)
 
     page.run(steps)
