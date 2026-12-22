@@ -8,6 +8,7 @@ import webbrowser
 import minute
 from minute import ai, config, settings, storage
 
+MODEL_RETRY = 300  # seconds before a failed download of the model starts again on its own
 UNLOAD_AFTER = float(os.environ.get("MINUTE_UNLOAD_AFTER", 600))  # seconds without calls before the model is freed
 
 
@@ -94,11 +95,11 @@ class Api:
         if rec is None:  # still starting up, so certainly not recording: the page needn't wait for it
             return {"state": "idle", "call_id": None, "auto": False, "engine": "unloaded", "engine_error": None,
                     "model_ready": config.find_model() is not None or bool(self._app.args.model),
-                    "downloading": self._app.downloading}
+                    "downloading": self._app.downloading, "download_error": self._app.download_error}
         return {"state": rec.state, "call_id": rec.call_id, "auto": rec.auto,
                 "engine": rec.engine_state, "engine_error": rec.engine_error,
                 "model_ready": config.find_model() is not None or bool(self._app.args.model),
-                "downloading": self._app.downloading}
+                "downloading": self._app.downloading, "download_error": self._app.download_error}
 
     def start(self):
         self._app.booted.wait()
@@ -194,6 +195,8 @@ class App:
         self.api = Api(self)
         self.quitting = False
         self.downloading = False
+        self.download_error = None
+        self._download_after = 0.0  # monotonic time of the next automatic attempt
         self.main = None
         self.indicator = None
         self.tray = None
@@ -248,12 +251,19 @@ class App:
         elif ev["type"] == "model_missing" and not self.recorder.auto:
             self.show_main()
         elif ev["type"] == "model_missing":
-            self._notify("Recording audio only: the speech model isn't downloaded yet. Open minute to get it.")
+            self._notify("Recording audio only: the speech model isn't downloaded yet. "
+                         "The transcript will follow once it is.")
+
+    def _ensure_model(self):
+        """Get minute's own copy of the model without being asked, and again if it ever goes missing."""
+        if not self.args.model and not config.own_model() and time.monotonic() >= self._download_after:
+            self.download_model()
 
     def download_model(self):
         if self.downloading:
             return
-        self.downloading = True
+        self.downloading, self.download_error = True, None
+        missing = config.find_model() is None  # else Handy's is in use meanwhile: nothing to tell
 
         def work():
             last = [-1]
@@ -267,10 +277,13 @@ class App:
             from minute import model
 
             try:
-                model.download(progress)
-                self._emit({"type": "download_done"})
-                self.worker.kick()  # transcribe what was recorded as audio only
+                model.fetch(progress)
+                if missing:
+                    self._emit({"type": "download_done"})
+                    self.worker.kick()  # transcribe what was recorded as audio only
             except Exception as e:
+                self.download_error = str(e)
+                self._download_after = time.monotonic() + MODEL_RETRY
                 self._emit({"type": "download_error", "message": str(e)})
             finally:
                 self.downloading = False
@@ -311,10 +324,11 @@ class App:
         self.tray = pystray.Icon("minute", Image.open(config.ICON), f"minute {minute.__version__}", menu)
         self.tray.run_detached()
 
-    def _unload_when_idle(self):
+    def _look_after_model(self):
         # The model is loaded at the start of each call (audio is captured meanwhile) and freed
         # after UNLOAD_AFTER without calls: minute idles at a fraction of the memory.
         while not self.quitting:
+            self._ensure_model()
             time.sleep(min(60, UNLOAD_AFTER / 2))
             self.recorder.unload_if_idle(UNLOAD_AFTER)
 
@@ -365,8 +379,8 @@ class App:
                                    position=settings.load()["pill_pos"],
                                    on_moved=lambda x, y: settings.save({"pill_pos": [x, y]}))
         self._build_tray()
-        threading.Thread(target=self._unload_when_idle, name="minute-unload", daemon=True).start()
         self.worker = Worker(self.recorder, self._emit)
+        threading.Thread(target=self._look_after_model, name="minute-model", daemon=True).start()
         self.watcher = CallWatcher(self.recorder, start=self.auto_start, stop=self._auto_stop,
                                    enabled=lambda: settings.load()["auto_record"], ending=self.on_call_ending)
 

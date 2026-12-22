@@ -27,9 +27,8 @@ VSVersionInfo(
 "@ | Set-Content -Encoding utf8 packaging\version.txt
 Write-Host "building minute $version"
 
-if (-not (Test-Path "vendor\transcribe-native-windows-x86_64-cpu-vulkan\transcribe.dll")) {
-    uv run python scripts/fetch_engine.py
-}
+uv run python scripts/fetch_engine.py  # does nothing when this version is already there
+if ($LASTEXITCODE) { throw "fetching the speech engine failed" }
 if (-not (Test-Path "vendor\webview\webview.dll")) {
     uv run python scripts/fetch_webview.py
     if ($LASTEXITCODE) { throw "fetching the webview library failed" }

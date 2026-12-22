@@ -13,12 +13,8 @@ FILE = config.APP_DATA / "settings.json"
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 RUN_VALUE = "minute"
 
-# Languages Nemotron Speech Streaming 3.5 transcribes (as reported by the model).
-LANGUAGES = [
-    "en-US", "en-GB", "es-US", "es-ES", "fr-FR", "fr-CA", "it-IT", "pt-BR", "pt-PT", "nl-NL", "de-DE",
-    "tr-TR", "ru-RU", "ar-AR", "hi-IN", "ja-JP", "ko-KR", "vi-VN", "uk-UA", "pl-PL", "sv-SE", "cs-CZ",
-    "nb-NO", "da-DK", "bg-BG", "fi-FI", "hr-HR", "sk-SK", "zh-CN", "hu-HU", "ro-RO", "et-EE",
-]
+# Languages Cohere Transcribe 2.0 Nano transcribes (as reported by the model).
+LANGUAGES = ["en", "fr", "de", "it", "es", "pt", "el", "nl", "pl", "zh", "ja", "ko", "vi", "ar"]
 
 
 def _windows_language():
@@ -33,13 +29,10 @@ def _windows_language():
 
 
 def default_language():
-    """Windows' display language when the model supports it (exactly, or the same language), else English.
+    """Windows' display language when the model supports it, else English.
     Offered first among the fixed languages in Settings."""
-    win = _windows_language()
-    if win in LANGUAGES:
-        return win
-    base = win.split("-")[0].lower()
-    return next((code for code in LANGUAGES if code.split("-")[0] == base), "en-US")
+    base = _windows_language().split("-")[0].lower()
+    return base if base in LANGUAGES else "en"
 
 
 DEFAULTS = {
@@ -72,6 +65,9 @@ def load():
     values = {**DEFAULTS, **{k: v for k, v in saved.items() if k in DEFAULTS}}
     if not values["ai_key_source"]:
         values["ai_key_source"] = "pi" if pi_key_available() else "custom"
+    # Up to 0.3.13 the model had regional codes ("it-IT") and languages this one doesn't know.
+    language = values["language"].split("-")[0]
+    values["language"] = language if language in LANGUAGES else "auto"
     # The registry is the truth for autostart: the installer can set it too.
     values["launch_at_startup"] = _startup_enabled()
     return values

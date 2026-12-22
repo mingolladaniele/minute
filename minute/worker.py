@@ -21,8 +21,8 @@ class Interrupted(Exception):
     pass
 
 
-def _stamp(samples):
-    secs = int(samples / TARGET_RATE)
+def _stamp(secs):
+    secs = int(secs)
     return f"{secs // 60:02d}:{secs % 60:02d}"
 
 
@@ -124,7 +124,7 @@ class Worker:
         for label, path in paths.items():
             pcm, _ = wavfile.read(path)
             with self.recorder.engine_lock:
-                stream = engine.stream(language)
+                stream = engine.stream(language, preview=False)
             committed = ""
             try:
                 for pos in range(0, len(pcm), CHUNK):
@@ -134,16 +134,16 @@ class Worker:
                         stream.feed(pcm[pos:pos + CHUNK])
                         text, _ = stream.text()
                     if len(text) > len(committed):
-                        timed.append((pos, label, text[len(committed):]))
+                        timed.append((stream.began, label, text[len(committed):]))
                         committed = text
                 with self.recorder.engine_lock:
                     stream.finalize()
                     text, _ = stream.text()
                 if len(text) > len(committed):
-                    timed.append((len(pcm), label, text[len(committed):]))
+                    timed.append((stream.began, label, text[len(committed):]))
             finally:
                 with self.recorder.engine_lock:
                     engine.free_stream(stream)
         timed.sort(key=lambda x: x[0])
-        storage.set_blocks(call_id, storage.merge_blocks([(_stamp(p), label, text) for p, label, text in timed]))
+        storage.set_blocks(call_id, storage.merge_blocks([(_stamp(secs), label, text) for secs, label, text in timed]))
         self.on_event({"type": "call_updated", "call_id": call_id})

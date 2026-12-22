@@ -1136,7 +1136,7 @@ function modelBanner() {
       <div class="progress"><i style="width:${pct}%"></i></div></div></div>`;
   }
   return `<div class="banner"><div class="msg"><b>One more step</b>
-    <span>${m.error ? `Download failed: ${esc(m.error)}` : "minute needs its speech model (about 750 MB, downloaded once)."}</span></div>
+    <span>${m.error ? `Download failed: ${esc(m.error)}` : "minute needs its speech model (about 530 MB, downloaded once)."}</span></div>
     <button class="btn-dark" id="dl-model">${m.error ? "Retry" : "Download"}</button></div>`;
 }
 $("home").addEventListener("click", (e) => {
@@ -1149,10 +1149,10 @@ $("home").addEventListener("click", (e) => {
 });
 
 /* --- settings --- */
-// Every language the speech model supports, named by the browser ("sv-SE" -> "Swedish (Sweden)").
+// Every language the speech model supports, named by the browser ("it" -> "Italian").
 function languageOptions(codes, preferred) {
   const names = new Intl.DisplayNames(["en"], { type: "language" });
-  const named = codes.map((c) => [c, names.of(c.replace("ar-AR", "ar")) || c]).sort((a, b) => a[1].localeCompare(b[1]));
+  const named = codes.map((c) => [c, names.of(c) || c]).sort((a, b) => a[1].localeCompare(b[1]));
   const first = named.filter(([c]) => c === preferred);
   return [["auto", "Detect automatically (recommended)"], ...first, ...named.filter(([c]) => c !== preferred)];
 }
@@ -1252,7 +1252,7 @@ function renderSettings() {
     <div class="card">
       <div class="setting"><div class="label"><b>Record calls automatically</b><span>Start when a call app (Meet, Zoom, Teams, WhatsApp…) turns on your mic, stop when the call ends.</span></div>${toggle("auto_record", p.auto_record)}</div>
       <div class="setting"><div class="label"><b>Open at login</b><span>Start minute in the tray when you sign in to Windows.</span></div>${toggle("launch_at_startup", p.launch_at_startup)}</div>
-      <div class="setting"><div class="label"><b>Language</b><span>Detection handles any language, even mixed. Pick one only if every call is in it.</span></div>
+      <div class="setting"><div class="label"><b>Language</b><span>Detection handles all of them, even mixed. Pick one only if every call is in it.</span></div>
         <select data-key="language">${languageOptions(p.languages || [], p.windows_language).map(([v, n]) => `<option value="${v}" ${v === p.language ? "selected" : ""}>${n}</option>`).join("")}</select></div>
     </div>
     <h2>Recordings</h2>
@@ -1431,7 +1431,7 @@ window.addEventListener("pywebviewready", async () => {
   ui.calls = await listCalls();
   const s = await api().status();
   ui.state = s.state;
-  Object.assign(ui.model, { ready: s.model_ready, downloading: s.downloading });
+  Object.assign(ui.model, { ready: s.model_ready, downloading: s.downloading, error: s.download_error || "" });
   ui.engine = { state: s.engine, error: s.engine_error };
   renderEngine();
   showHome();

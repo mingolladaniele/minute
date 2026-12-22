@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- New speech model: Cohere Transcribe 2.0 Nano. It is smaller (530 MB instead of 750), uses less memory and processor, and writes punctuation, figures and dates better. Live text appears phrase by phrase, and the phrase being spoken can still change until the speaker pauses
+- It knows 14 languages instead of 32: Arabic, Chinese, Dutch, English, French, German, Greek, Italian, Japanese, Korean, Polish, Portuguese, Spanish, Vietnamese. A language it doesn't know, chosen in Settings, goes back to automatic detection
+- minute keeps its own copy of the model. Before, it could use the one downloaded by Handy, and lost live text when that was deleted there. If Handy has the model, minute copies it instead of downloading it
+- The model downloads on its own. An interrupted download continues where it stopped, and the file is checked before use
+
 ## 0.3.13 (2026-11-26)
 
 - Calls are recorded automatically again. Recent Windows 11 versions (26H2) stopped writing which apps use the microphone where minute looked, so no call was ever detected. minute now asks Windows' audio system directly which apps are recording from a microphone, which works on every version: a note starts about 3 seconds after Meet, Zoom, Teams or WhatsApp turns on the mic

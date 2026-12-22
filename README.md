@@ -21,11 +21,11 @@ https://github.com/user-attachments/assets/ff2905ae-c100-4119-8630-8bc437eab4f6
 - **Your notes, enriched.** Write what matters, minute completes it with the transcript: summary, decisions, next steps.
 - **Search.** Type a word and the list shows the calls that have it, in context. Click one to land on the words, in the notes or the transcript.
 - **Ask.** Questions about one call or all of them, with links to the calls it used.
-- **32 languages**, detected on their own, even when a call switches language.
+- **14 languages**, detected on their own, even when a call switches language: Arabic, Chinese, Dutch, English, French, German, Greek, Italian, Japanese, Korean, Polish, Portuguese, Spanish, Vietnamese.
 
 ## Install
 
-Download `minute-setup-<version>.exe` from [Releases](https://github.com/mingolladaniele/minute/releases) and run it (no admin rights). The speech model (about 750 MB) downloads once.
+Download `minute-setup-<version>.exe` from [Releases](https://github.com/mingolladaniele/minute/releases) and run it (no admin rights). The speech model, [Cohere Transcribe 2.0 Nano](https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf) (about 530 MB, Apache 2.0), downloads once on its own.
 
 ## Choose the AI
 

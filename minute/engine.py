@@ -1,55 +1,36 @@
 """Thin ctypes wrapper around transcribe.cpp's C ABI (transcribe.dll).
 
 One Engine loads the GGUF model once; each Stream is an independent
-streaming session on that model. transcribe.cpp 0.x does not support
-concurrent compute, so all Streams of an Engine must be fed from the
-same thread.
+session on that model. transcribe.cpp 0.x does not support concurrent
+compute, so all Streams of an Engine must be fed from the same thread.
 
-Nemotron streaming only commits text at an end-of-utterance it detects, which
-can take minutes in continuous speech (an interview, a video) or never come.
-Stream therefore closes the utterance itself at pauses: finalize, keep the
-text, begin again on the same session. Committed text stays append-only.
+Cohere Transcribe is not a streaming model: it transcribes a finished piece of
+audio. Stream turns it into live text by cutting the audio into utterances at
+pauses. A closed utterance is transcribed once and committed (committed text is
+append-only); the one still being spoken is transcribed again every now and
+then, as tentative text.
 """
 import ctypes as C
 import os
-import re
+import time
 
 import numpy as np
 
 RATE = 16000
-QUIET_RMS = 0.01  # a 100 ms window quieter than this is a pause
-PAUSE = 0.7  # seconds of quiet that end an utterance...
-MIN_SEGMENT = 3.0  # ...once it is this long (shorter cuts confuse language detection)
-SOFT_MAX = 10.0  # past this, end at the next short breath
-HARD_MAX = 20.0  # past this, end anyway
-LANGUAGE_TAG = re.compile(r"\s*<[a-z]{2,3}(?:-[A-Z]{2})?>")  # e.g. <sl-SI>, leaked on short noisy utterances
-
-
-class _StreamUpdate(C.Structure):
-    _fields_ = [
-        ("struct_size", C.c_uint64),
-        ("result_changed", C.c_bool),
-        ("is_final", C.c_bool),
-        ("revision", C.c_int32),
-        ("input_received_ms", C.c_int64),
-        ("audio_committed_ms", C.c_int64),
-        ("buffered_ms", C.c_int64),
-        ("committed_changed", C.c_bool),
-        ("tentative_changed", C.c_bool),
-    ]
-
-
-class _StreamText(C.Structure):
-    _fields_ = [
-        ("struct_size", C.c_uint64),
-        ("full_text", C.c_char_p),
-        ("full_text_bytes", C.c_uint64),
-        ("committed_text", C.c_char_p),
-        ("committed_text_bytes", C.c_uint64),
-        ("tentative_text", C.c_char_p),
-        ("tentative_text_bytes", C.c_uint64),
-        ("raw_tentative_start_bytes", C.c_uint64),
-    ]
+WINDOW = RATE // 10  # loudness is measured on 100 ms windows; the lengths below are in windows
+SILENCE_RMS = 0.002  # quieter than this is never speech
+QUIET_RMS = 0.01  # quieter than this is a pause, unless the whole utterance is quiet (a low microphone)
+PREROLL = 3  # kept from before the first sound, so that its attack isn't cut
+PAUSE = 7  # quiet that ends an utterance...
+MIN_SPEECH = 40  # ...once it is this long: under 4 s the model detects the language less reliably
+LONG_PAUSE = 15  # quiet that ends an utterance of any length
+SOFT_MAX = 120  # past this, end at the next short breath
+HARD_MAX = 250  # past this, cut at the quietest point of the last CUT_SEARCH
+CUT_SEARCH = 50
+PREVIEW_EVERY = 1.0  # seconds of new audio between two tentative texts...
+PREVIEW_LOAD = 0.1  # ...or more, so that they take at most this share of the time
+# The model hit its length cap or got stuck repeating itself: what it wrote until then is still readable.
+CUT_SHORT = (18, 19)  # TRANSCRIBE_ERR_OUTPUT_TRUNCATED, TRANSCRIBE_ERR_OUTPUT_REPETITION
 
 
 class _RunParams(C.Structure):
@@ -70,6 +51,7 @@ class _RunParams(C.Structure):
         ("n_vocabulary", C.c_int32),
         ("prompt", C.c_char_p),
         ("prefix", C.c_char_p),
+        ("transcript_style", C.c_int),
     ]
 
 
@@ -83,11 +65,9 @@ def _load_lib(dll_dir):
     lib.transcribe_session_init.argtypes = [vp, vp, P(vp)]
     lib.transcribe_session_free.argtypes = [vp]
     lib.transcribe_run_params_init.argtypes = [P(_RunParams)]
-    lib.transcribe_stream_begin.argtypes = [vp, P(_RunParams), vp]
-    lib.transcribe_stream_feed.argtypes = [vp, P(C.c_float), C.c_int, P(_StreamUpdate)]
-    lib.transcribe_stream_finalize.argtypes = [vp, P(_StreamUpdate)]
-    lib.transcribe_stream_get_text.argtypes = [vp, P(_StreamText)]
-    lib.transcribe_stream_reset.argtypes = [vp]
+    lib.transcribe_run.argtypes = [vp, P(C.c_float), C.c_int, P(_RunParams)]
+    lib.transcribe_full_text.argtypes = [vp]
+    lib.transcribe_full_text.restype = C.c_char_p
     return lib
 
 
@@ -107,9 +87,9 @@ class Engine:
         if status != 0:
             raise TranscribeError(f"{what}: {self._lib.transcribe_status_string(status).decode()}")
 
-    def stream(self, language=None):
-        """language: model code such as "it-IT", or None to autodetect."""
-        s = Stream(self, language)
+    def stream(self, language=None, preview=True):
+        """language: model code such as "it", or None to autodetect. preview: also produce tentative text."""
+        s = Stream(self, language, preview)
         self._streams.append(s)
         return s
 
@@ -124,82 +104,103 @@ class Engine:
 
 
 class Stream:
-    """A streaming session. feed() 16 kHz mono float32, read committed text."""
+    """Live text from one audio track. feed() 16 kHz mono float32, read text()."""
 
-    def __init__(self, engine, language=None):
+    def __init__(self, engine, language=None, preview=True):
         self._e = engine
         self._lib = engine._lib
         self._session = C.c_void_p()
         engine._check(self._lib.transcribe_session_init(engine._model, None, C.byref(self._session)), "session_init")
         self._params = _RunParams()
         self._lib.transcribe_run_params_init(C.byref(self._params))
-        if language:
-            self._language = language.encode()  # kept alive for every begin
-            self._params.language = self._language
-        self._done = ""  # text of the utterances already closed
-        self._segment = 0.0  # seconds fed since the current utterance began
-        self._quiet = 0.0  # seconds of trailing quiet
-        self._begin()
+        self._params.timestamps = 0  # TRANSCRIBE_TIMESTAMPS_NONE: only the text is used
+        self._params.language = language.encode() if language else None
+        self._preview = preview
+        self._committed = ""
+        self._tentative = ""
+        self._rest = np.zeros(0, dtype=np.float32)  # samples that don't fill a window yet
+        self._windows = []  # the utterance being spoken...
+        self._rms = []  # ...and the loudness of each of its windows
+        self._previewed = 0  # windows covered by the tentative text
+        self._dropped = 0  # windows already committed or skipped as silence
+        self.began = 0.0  # second of the track at which the newest text() began to be spoken
+        self._cost = 0.0  # seconds the last transcription took
 
-    def _begin(self):
-        self._e._check(self._lib.transcribe_stream_begin(self._session, C.byref(self._params), None), "stream_begin")
-        self._segment = 0.0
-
-    def _raw_text(self):
-        t = _StreamText()
-        self._lib.transcribe_stream_text_init(C.byref(t))
-        self._lib.transcribe_stream_get_text(self._session, C.byref(t))
-        dec = lambda b: (b or b"").decode("utf-8", "replace")
-        return dec(t.committed_text), dec(t.tentative_text)
-
-    def _finalize_raw(self):
-        upd = _StreamUpdate()
-        self._lib.transcribe_stream_update_init(C.byref(upd))
-        self._e._check(self._lib.transcribe_stream_finalize(self._session, C.byref(upd)), "stream_finalize")
-
-    def _join(self, text):
-        text = LANGUAGE_TAG.sub("", text).strip()
-        if not text:
-            return self._done
-        return f"{self._done} {text}" if self._done else text
+    def _transcribe(self, pcm):
+        pcm = np.ascontiguousarray(pcm, dtype=np.float32)
+        began = time.perf_counter()
+        status = self._lib.transcribe_run(self._session, pcm.ctypes.data_as(C.POINTER(C.c_float)), len(pcm),
+                                          C.byref(self._params))
+        if status not in CUT_SHORT:
+            self._e._check(status, "run")
+        self._cost = time.perf_counter() - began
+        return (self._lib.transcribe_full_text(self._session) or b"").decode("utf-8", "replace").strip()
 
     def feed(self, pcm):
-        pcm = np.ascontiguousarray(pcm, dtype=np.float32)
-        upd = _StreamUpdate()
-        self._lib.transcribe_stream_update_init(C.byref(upd))
-        ptr = pcm.ctypes.data_as(C.POINTER(C.c_float))
-        self._e._check(self._lib.transcribe_stream_feed(self._session, ptr, len(pcm), C.byref(upd)), "stream_feed")
-        step = RATE // 10
-        for i in range(0, len(pcm), step):
-            w = pcm[i:i + step]
-            self._quiet = self._quiet + len(w) / RATE if float(np.sqrt(np.mean(w * w))) < QUIET_RMS else 0.0
-        self._segment += len(pcm) / RATE
-        self._maybe_close()
+        pcm = np.concatenate([self._rest, pcm])
+        whole = len(pcm) - len(pcm) % WINDOW
+        self._rest = pcm[whole:]
+        for i in range(0, whole, WINDOW):
+            w = pcm[i:i + WINDOW]
+            self._windows.append(w)
+            self._rms.append(float(np.sqrt(np.mean(w * w))))
+            if max(self._rms) < SILENCE_RMS:  # nobody has spoken yet
+                self._drop(len(self._rms) - PREROLL)
+            elif end := self._utterance_end():
+                self._commit(end)
+        if self._preview:
+            self._update_tentative()
 
-    def _maybe_close(self):
-        seg, quiet = self._segment, self._quiet
-        if not ((quiet >= PAUSE and seg >= MIN_SEGMENT) or (seg >= SOFT_MAX and quiet >= 0.1) or seg >= HARD_MAX):
+    def _quiet_tail(self):
+        """How many windows of quiet the utterance ends with."""
+        limit = max(SILENCE_RMS, min(QUIET_RMS, 0.2 * float(np.percentile(self._rms, 90))))
+        return next((i for i, rms in enumerate(reversed(self._rms)) if rms >= limit), len(self._rms))
+
+    def _utterance_end(self):
+        """Where to cut the utterance now, in windows; 0 while it goes on."""
+        n, quiet = len(self._rms), self._quiet_tail()
+        if (quiet >= PAUSE and n - quiet >= MIN_SPEECH) or quiet >= LONG_PAUSE or (n >= SOFT_MAX and quiet >= 2):
+            return n
+        if n >= HARD_MAX:
+            return n - CUT_SEARCH + int(np.argmin(self._rms[-CUT_SEARCH:])) + 1
+        return 0
+
+    def _drop(self, n):
+        if n > 0:
+            del self._windows[:n], self._rms[:n]
+            self._dropped += n
+
+    def _mark_began(self):
+        voice = next(i for i, rms in enumerate(self._rms) if rms >= SILENCE_RMS)
+        self.began = (self._dropped + voice) * WINDOW / RATE
+
+    def _commit(self, end):
+        self._mark_began()
+        text = self._transcribe(np.concatenate(self._windows[:end]))
+        if text:
+            self._committed = f"{self._committed} {text}" if self._committed else text
+        self._drop(end)
+        self._tentative = ""
+        self._previewed = 0
+
+    def _update_tentative(self):
+        if not self._rms or max(self._rms) < SILENCE_RMS:
             return
-        committed, tentative = self._raw_text()
-        if not (committed.strip() or tentative.strip()):
-            self._segment = 0.0 if quiet >= PAUSE else self._segment  # silence: nothing to close
-            if seg >= HARD_MAX:
-                self._lib.transcribe_stream_reset(self._session)
-                self._begin()
-            return
-        self._finalize_raw()
-        self._done = self._join(self._raw_text()[0])
-        self._begin()
+        new = len(self._rms) - self._previewed
+        if new * WINDOW / RATE >= max(PREVIEW_EVERY, self._cost / PREVIEW_LOAD) and self._quiet_tail() < new:
+            self._tentative = self._transcribe(np.concatenate(self._windows))
+            self._previewed = len(self._rms)
+            self._mark_began()
 
     def finalize(self):
-        self._finalize_raw()
-        self._done = self._join(self._raw_text()[0])
-        self._lib.transcribe_stream_reset(self._session)
+        """Commit what is left: no more audio is coming."""
+        if self._rms and max(self._rms) >= SILENCE_RMS:
+            self._windows.append(self._rest)
+            self._commit(len(self._windows))
 
     def text(self):
-        """(committed, tentative), copied out; committed only ever grows."""
-        committed, tentative = self._raw_text()
-        return self._join(committed), tentative
+        """(committed, tentative); committed only ever grows."""
+        return self._committed, self._tentative
 
     def free(self):
         if self._session:

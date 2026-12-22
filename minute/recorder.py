@@ -160,7 +160,7 @@ class Recorder:
                 self._engine_used = time.monotonic()
 
     def unload_if_idle(self, after):
-        """Free the model (about 1 GB of RAM) once nothing has used it for `after` seconds.
+        """Free the model (about 600 MB of memory) once nothing has used it for `after` seconds.
         The next call reloads it while its audio is already being captured, so nothing is lost."""
         if self.busy or self._engine is None or time.monotonic() - self._engine_used < after:
             return False
@@ -265,8 +265,8 @@ class Recorder:
         lines = []
         log = storage.open_live_log(self.call_id)
 
-        def stamp():
-            secs = int(time.perf_counter() - start)
+        def stamp(secs):
+            secs = int(secs)
             return f"{secs // 60:02d}:{secs % 60:02d}"
 
         def emit_text(tr):
@@ -274,9 +274,9 @@ class Recorder:
             if moved is None:
                 return
             delta, tentative = moved
-            t = stamp()
+            t = stamp(tr.stream.began)
             if delta.strip():
-                lines.append((t, tr.source.label, delta))
+                lines.append((tr.stream.began, tr.source.label, delta))
                 log.write(json.dumps({"t": t, "label": tr.source.label, "text": delta}, ensure_ascii=False) + "\n")
             self.on_event({"type": "text", "label": tr.source.label, "t": t, "delta": delta, "tentative": tentative})
 
@@ -331,7 +331,8 @@ class Recorder:
             heard = "".join(text for _, _, text in lines).strip()
             if live and len(heard) < 10 and max(tr.voiced for tr in tracks) > EMPTY_LIVE_SPEECH:
                 live, error = False, "live transcript came out empty although people were talking"
-            self._finish(duration, lines, live, error)
+            lines.sort(key=lambda line: line[0])  # an utterance is written when it ends: put back who began first
+            self._finish(duration, [(stamp(secs), label, text) for secs, label, text in lines], live, error)
 
     def _finish(self, duration, lines, live, error):
         call_id = self.call_id
