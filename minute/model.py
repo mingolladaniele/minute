@@ -4,16 +4,35 @@ Handy keeps the same file in the shared Hugging Face cache and deletes it from t
 the model in Handy. minute uses that file right away when it exists, and copies it instead of downloading.
 """
 import contextlib
+import errno
 import hashlib
 import http.client
 import shutil
 import time
+import urllib.error
 import urllib.request
 
 from minute import config
 
 CHUNK = 1 << 20
 ATTEMPTS = 4  # in a row without receiving anything
+
+
+class Damaged(OSError):
+    pass
+
+
+def describe(error):
+    """Why a download failed, in one plain sentence; "" when only the error itself can tell."""
+    if isinstance(error, Damaged):
+        return "The downloaded file was damaged."
+    if isinstance(error, urllib.error.HTTPError):
+        return "The server didn't send the file."
+    if isinstance(error, (urllib.error.URLError, ConnectionError, TimeoutError, http.client.HTTPException)):
+        return "No connection to the server."
+    if getattr(error, "errno", None) == errno.ENOSPC:
+        return "The disk is full."
+    return ""
 
 
 def fetch(on_progress):
@@ -26,7 +45,7 @@ def fetch(on_progress):
         _download(part, on_progress)
         if not _verified(part):
             part.unlink()  # damaged: resuming it would never work
-            raise OSError("the downloaded file was damaged")
+            raise Damaged("the downloaded file was damaged")
         part.replace(dest)  # only a complete, verified file ever has the final name
     part.unlink(missing_ok=True)
     with contextlib.suppress(OSError):
@@ -53,10 +72,11 @@ def _copied(source, temp):
 def _download(part, on_progress):
     """Continue from what `part` already has, also across restarts of minute."""
     failures = 0
+    on_progress(part.stat().st_size if part.exists() else 0, config.MODEL_SIZE)
     while (done := part.stat().st_size if part.exists() else 0) < config.MODEL_SIZE:
         try:
             _receive(part, done, on_progress)
-            error = OSError("the connection was closed")
+            error = ConnectionError("the connection was closed")
         except (OSError, http.client.HTTPException) as e:
             error = e
         size = part.stat().st_size if part.exists() else 0

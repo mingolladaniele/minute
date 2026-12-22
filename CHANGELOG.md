@@ -1,12 +1,15 @@
 # Changelog
 
-## Unreleased
+## 0.3.14 (2026-12-23)
 
-- New speech model: Cohere Transcribe 2.0 Nano. It is smaller (530 MB instead of 750), uses less memory and processor, and writes punctuation, figures and dates better. Live text appears phrase by phrase, and the phrase being spoken can still change until the speaker pauses
-- It knows 14 languages instead of 32: Arabic, Chinese, Dutch, English, French, German, Greek, Italian, Japanese, Korean, Polish, Portuguese, Spanish, Vietnamese. A language it doesn't know, chosen in Settings, goes back to automatic detection
+- New speech model: Cohere Transcribe 2.0 Nano. It is smaller (530 MB instead of 750), uses less memory and processor, and in our test calls it wrote punctuation, figures and dates better. Live text appears phrase by phrase, and the phrase being spoken can still change until the speaker pauses
+- Fewer languages: 14 instead of the 32 in the old list (which counted variants such as US and UK English apart). They are Arabic, Chinese, Dutch, English, French, German, Greek (new), Italian, Japanese, Korean, Polish, Portuguese, Spanish and Vietnamese. No longer supported: Bulgarian, Croatian, Czech, Danish, Estonian, Finnish, Hindi, Hungarian, Norwegian, Romanian, Russian, Slovak, Swedish, Turkish and Ukrainian. If one of these was chosen in Settings, minute goes back to automatic detection. If you need them, stay on 0.3.13
 - minute keeps its own copy of the model. Before, it could use the one downloaded by Handy, and lost live text when that was deleted there. If Handy has the model, minute copies it instead of downloading it
 - The model downloads on its own. An interrupted download continues where it stopped, and the file is checked before use
 - Opening minute when a call is already on shows the note being recorded, with its text, your notes and Stop. Before, the home page showed neither the recording nor New note
+- The transcript says what is happening when there is no live text: speech model missing, downloading (with progress), download stopped, or model error. Download and Try again are right there, without leaving the note, and it always says what happens to the audio
+- In a wide window (1100 pixels or more) the transcript is a column beside the note instead of covering it, and an answer from Ask can stay open next to it. In a smaller window it is taller, and Copy and Close stay in view. The time you click stays marked in the note and in the transcript
+- Grey text is darker in the light theme and lighter in the dark one, so dates, times, hints and notices are readable
 
 ## 0.3.13 (2026-11-26)
 

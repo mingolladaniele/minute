@@ -20,6 +20,8 @@ LOOK = """JSON.stringify({view: ui.view, id: ui.live && ui.live.id, auto: ui.liv
   notes: document.getElementById("notes").innerText.trim(), title: document.getElementById("title").innerText,
   chips: document.getElementById("chips").innerText, home: document.getElementById("home").innerText,
   bubbles: (renderPanel(), [...document.querySelectorAll("#panel .bubble")].map((b) => b.innerText)),
+  panel: document.getElementById("panel-body").innerText, copy: !document.getElementById("copy-tr").classList.contains("hidden"),
+  beside: document.getElementById("panel").getBoundingClientRect().left >= document.getElementById("scroll").getBoundingClientRect().right,
   calls: ui.calls.length})"""
 
 
@@ -183,5 +185,49 @@ def test_opened_with_nothing_recording(page):
     def steps():
         seen = page.until(lambda seen: seen["newNote"] and seen["calls"] == 1)
         assert seen["view"] == "home" and seen["id"] is None and not seen["stop"]
+
+    page.run(steps)
+
+
+@pytest.mark.parametrize("model, says", [
+    ({}, "Live text needs the speech model"),
+    ({"downloading": True, "_progress": (100_000_000, 500_000_000)}, "100 of 500 MB"),
+    ({"download_error": "timed out", "download_reason": "No connection to the server."},
+     "No connection to the server."),
+])
+def test_opened_during_a_recording_without_the_model(page, monkeypatch, model, says):
+    page.app.args.model = None
+    monkeypatch.setattr(app_module.config, "find_model", lambda: None)
+    page.app.show_main = lambda: None
+    for name, value in model.items():
+        setattr(page.app, name, value)
+    page.record()
+    page.event("model_missing")
+    page.event("transcription_off", reason="speech model not downloaded yet")
+
+    def steps():
+        page.until(is_live)
+        page.js("openPanel('transcript')")
+        assert says in page.look()["panel"]
+        page.event("download_done")
+        assert "live text starts with your next call" in page.look()["panel"]
+
+    page.run(steps)
+
+
+def test_opened_during_a_recording_in_a_wide_window(page, monkeypatch):
+    monkeypatch.setattr(app_module.config, "WINDOW_SIZE", (1300, 800))
+    page.record()
+
+    def steps():
+        page.until(is_live)
+        page.js("openPanel('transcript')")
+        assert "Listening" in page.look()["panel"]
+        page.text("THEM", "Hello.", " How")
+        seen = page.until(lambda seen: seen["beside"])
+        assert seen["bubbles"] == ["Hello. How"] and seen["copy"] and seen["stop"] and not seen["newNote"]
+        page.state("idle")
+        page.js("showHome()")
+        page.until(lambda seen: seen["newNote"] and not seen["stop"])
 
     page.run(steps)

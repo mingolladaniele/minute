@@ -2,6 +2,7 @@ import hashlib
 import http.server
 import re
 import threading
+import urllib.error
 
 import pytest
 
@@ -78,6 +79,35 @@ def test_a_download_left_halfway_continues_at_the_next_start(server):
     fetch()
     assert server.ranges == [3000]
     assert config.OWN_MODEL.read_bytes() == DATA
+
+
+def test_progress_starts_before_anything_arrives(server):
+    server.drop_after = [3000] + [0] * model.ATTEMPTS
+    with pytest.raises(OSError):
+        fetch()
+    assert fetch()[0] == (3000, len(DATA))
+
+
+@pytest.mark.parametrize("error, reason", [
+    (urllib.error.URLError(OSError(11001, "getaddrinfo failed")), "No connection to the server."),
+    (TimeoutError("timed out"), "No connection to the server."),
+    (urllib.error.HTTPError("https://x", 503, "Unavailable", None, None), "The server didn't send the file."),
+    (OSError(28, "No space left on device"), "The disk is full."),
+    (PermissionError(13, "Permission denied"), ""),
+])
+def test_errors_in_plain_words(error, reason):
+    assert model.describe(error) == reason
+
+
+def test_a_cut_connection_and_a_damaged_file_in_plain_words(server):
+    server.drop_after = [0] * model.ATTEMPTS
+    with pytest.raises(OSError) as cut:
+        fetch()
+    server.body = DATA[:-1] + b"x"
+    with pytest.raises(OSError) as damaged:
+        fetch()
+    assert model.describe(cut.value) == "No connection to the server."
+    assert model.describe(damaged.value) == "The downloaded file was damaged."
 
 
 def test_a_damaged_download_is_refused_then_starts_over(server):

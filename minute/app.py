@@ -190,6 +190,8 @@ class App:
         self.quitting = False
         self.downloading = False
         self.download_error = None
+        self.download_reason = ""  # the error in plain words
+        self._progress = 0, 0  # bytes of the model: received, total
         self._download_after = 0.0  # monotonic time of the next automatic attempt
         self.main = None
         self.indicator = None
@@ -243,7 +245,9 @@ class App:
     def _follow(self, ev):
         """Keep the live note up to date for a page that opens, or reloads, during the recording."""
         live = self._live
-        if ev["type"] == "state":
+        if ev["type"] == "download":
+            self._progress = ev["done"], ev["total"]
+        elif ev["type"] == "state":
             if ev["state"] == "idle":
                 self._live = None
                 return
@@ -264,6 +268,8 @@ class App:
             live["elapsed"] = ev["elapsed"]
         elif ev["type"] == "transcription_off":
             live["off"] = ev["reason"]
+        elif ev["type"] == "model_missing":
+            live["missing"] = True
         elif ev["type"] == "call_ending":
             live["ending"] = ev["seconds"]
 
@@ -280,7 +286,8 @@ class App:
                         "engine": {"state": rec.engine_state if rec else "unloaded",
                                    "error": rec.engine_error if rec else None},
                         "model": {"ready": config.find_model() is not None or bool(self.args.model),
-                                  "downloading": self.downloading, "error": self.download_error or ""}})
+                                  "downloading": self.downloading, "done": self._progress[0], "total": self._progress[1],
+                                  "error": self.download_error or "", "reason": self.download_reason}})
 
     def _on_event(self, ev):
         self._emit(ev)
@@ -328,14 +335,14 @@ class App:
             try:
                 model.fetch(progress)
                 self.downloading = False
+                self._emit({"type": "download_done"})
                 if missing:
-                    self._emit({"type": "download_done"})
                     self.worker.kick()  # transcribe what was recorded as audio only
             except Exception as e:
-                self.download_error = str(e)
+                self.download_error, self.download_reason = str(e), model.describe(e)
                 self._download_after = time.monotonic() + MODEL_RETRY
                 self.downloading = False
-                self._emit({"type": "download_error", "message": str(e)})
+                self._emit({"type": "download_error", "message": str(e), "reason": self.download_reason})
 
         threading.Thread(target=work, daemon=True).start()
 
